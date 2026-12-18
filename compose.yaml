@@ -1,0 +1,36 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: opspilot
+      POSTGRES_PASSWORD: demo_only
+      POSTGRES_DB: postgres
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opspilot -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  app:
+    build: .
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/postgres
+    depends_on:
+      db:
+        condition: service_healthy
+  tests:
+    profiles: ["test"]
+    image: maven:3.9-eclipse-temurin-21
+    working_dir: /code
+    volumes: ["./:/code", "maven:/root/.m2"]
+    command: ["mvn", "-B", "test"]
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/postgres
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  pgdata:
+  maven:

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpsPilot Payments</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#152839;font:16px system-ui}
+main{max-width:820px;margin:auto;padding:5vh 20px}header,.line,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;border-bottom:1px solid #cad4da;padding-bottom:18px}
+header b{font-size:20px}small,strong{font:bold 12px monospace;letter-spacing:1px}
+small{color:#506479}h1{font-size:clamp(30px,5vw,44px);letter-spacing:-1.5px;margin:36px 0 4px}
+p{margin:6px 0 24px;color:#546579;line-height:1.6}
+section{border-radius:18px;background:#102f3b;color:white;padding:26px;margin:22px 0}
+section small{color:#b5cdd5}.line{justify-content:space-between}strong{background:#bbf5dc;color:#105442;border-radius:30px;padding:7px 13px}
+#paid{font-size:44px;letter-spacing:-1px;margin:8px 0 16px}code{overflow-wrap:anywhere}
+button{font:600 15px system-ui;border-radius:9px;padding:13px 17px;border:1px solid #c4cfd6;color:#173443;background:white;cursor:pointer}
+button:first-child{background:#086650;color:white;border-color:#086650}button:disabled{opacity:.45;cursor:default}
+button:enabled:hover{box-shadow:0 2px 8px #1233}h2{font-size:18px;margin-top:35px}
+article{padding:14px 0;border-top:1px solid #ced7df}article b{color:#086650}article code{font-size:13px;color:#556575}
+#message{color:#ad362a}
+</style>
+<main>
+<header><b>OpsPilot Payments</b><small>INR / SIMULATOR</small></header>
+<h1>Can a retry pay twice?</h1>
+<p>Create a ₹499 order, send a success event, then replay it. Watch the credited amount and count.</p>
+<section aria-live="polite">
+<div class="line"><small>TOTAL CREDITED</small><strong id="status">NO ORDER</strong></div>
+<div id="paid">₹0.00</div>
+<div class="line"><code id="order">No order created</code><span id="count">0 credits</span></div>
+</section>
+<div class="actions">
+<button id="create">Create ₹499 order</button>
+<button id="send" disabled>Send success</button>
+<button id="retry" disabled>Replay same event</button>
+<button id="other" disabled>Try new event ID</button>
+</div>
+<div id="message" role="alert"></div>
+<h2>Delivery history</h2>
+<div id="history" aria-live="polite">Waiting for your first event.</div>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const money = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
+let order, eventId;
+function controls(busy) {
+  el('create').disabled = busy;
+  el('send').disabled = busy || !order || order.status === 'PAID';
+  for (const id of ['retry','other']) el(id).disabled = busy || order?.status !== 'PAID';
+}
+async function act(action) {
+  controls(true);
+  el('message').textContent = '';
+  try {
+    const create = action === 'create';
+    const id = action === 'other' || create ? 'evt_' + crypto.randomUUID() : eventId;
+    const body = create ? {amountPaise:49900} : {amountPaise:49900,orderId:order.id,eventId:id};
+    const response = await fetch(create ? '/api/orders' : '/api/events/payment-succeeded',
+      {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const data = await response.json();
+    if (create) {
+      el('history').textContent = 'Order created. Send a success event to record the first credit.';
+    } else {
+      if (!el('history').childElementCount) el('history').textContent = '';
+      const row = document.createElement('article');
+      row.className = 'line';
+      const result = document.createElement('b'), key = document.createElement('code');
+      result.textContent = data.outcome;
+      key.textContent = id;
+      row.append(result,key);
+      el('history').prepend(row);
+    }
+    eventId = id;
+    order = create ? data : data.order;
+    el('order').textContent = order.id;
+    el('status').textContent = order.status;
+    el('paid').textContent = money.format(order.paidPaise/100);
+    el('count').textContent = order.creditCount === 1 ? '1 credit' : '0 credits';
+  } catch (error) {
+    el('message').textContent = 'Request failed. ' + error.message;
+  } finally { controls(false); }
+}
+document.querySelectorAll('button').forEach(button => button.onclick = () => act(button.id));
+</script>
+</html>

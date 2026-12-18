@@ -1,0 +1,7 @@
+target/
+.local/
+test-results.txt
+.idea/
+*.iml
+.env
+.vscode/
