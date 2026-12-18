@@ -145,6 +145,25 @@ class PaymentsTest {
         }
     }
 
+    @Test void concurrentRefundsReverseOneCredit() throws Exception {
+        UUID id = create();
+        assertEquals(APPLIED, send(event(id)));
+        var gate = new CyclicBarrier(2);
+        Callable<Ledger.Outcome> refund = () -> {
+            gate.await(5, TimeUnit.SECONDS);
+            return http.postForObject("/api/orders/" + id + "/refund", null, Ledger.Receipt.class).outcome();
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(refund);
+            var second = pool.submit(refund);
+            assertEquals(Set.of(REFUNDED, DUPLICATE),
+                    Set.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)));
+        }
+        var order = http.getForObject("/api/orders/" + id, Ledger.Order.class);
+        assertEquals(0, order.netPaise());
+        assertEquals(49900, order.refundedPaise());
+    }
+
     @Test void concurrentRetriesCreditOnce() throws Exception {
         UUID id = create();
         var success = event(id);
