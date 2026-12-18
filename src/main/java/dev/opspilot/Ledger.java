@@ -87,7 +87,10 @@ public class Ledger {
     private Receipt receipt(UUID id, Outcome outcome) {
         audit(id, outcome.name());
         if (outcome == Outcome.REFUNDED || outcome == Outcome.APPLIED) {
-            db.update("UPDATE reconciliation SET due_at=now(), state='QUEUED' WHERE order_id=? AND gateway_id IS NULL", id);
+            db.update("""
+                    UPDATE reconciliation SET due_at=now(), state='QUEUED', reason='', checked_at=NULL, attempts=0
+                    WHERE order_id=? AND gateway_id IS NULL
+                    """, id);
         }
         return new Receipt(outcome, get(id));
     }

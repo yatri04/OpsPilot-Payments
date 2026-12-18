@@ -43,6 +43,10 @@ class OperationsTest {
         ledger.record("evt_"+id,id,49900,true);
         run(id);
         assertEquals("MATCHED",ops.detail(id).check().state());
+        ledger.refund(id);
+        assertEquals("",ops.detail(id).check().reason());
+        run(id);
+        assertEquals("REVIEW",ops.detail(id).check().state());
         assertTrue(ops.detail(id).audit().stream().anyMatch(a->a.action().contains("mismatch")));
         assertNotNull(ops.overview().metrics().get("converted"));
         assertNotNull(ops.overview().heartbeat());
