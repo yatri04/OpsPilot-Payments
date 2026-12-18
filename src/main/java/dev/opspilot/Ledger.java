@@ -1,6 +1,9 @@
 package dev.opspilot;
 
 import java.util.UUID;
+import java.util.List;
+import java.time.Instant;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -15,9 +18,48 @@ public class Ledger {
         this.db = db;
     }
 
-    public record Order(UUID id, long amountPaise, String status, long paidPaise, int creditCount) {}
-    public enum Outcome { APPLIED, DUPLICATE, ALREADY_PAID }
+    public record Order(UUID id, long amountPaise, String status, long paidPaise, int creditCount,
+                        long refundedPaise, long netPaise, Instant createdAt) {}
+    public record Entry(String eventId, String kind, Instant at) {}
+    public record Totals(long orders, long netPaise, long refundedPaise, long failed) {}
+    public enum Outcome { APPLIED, DUPLICATE, ALREADY_PAID, FAILED, REFUNDED }
     public record Receipt(Outcome outcome, Order order) {}
+
+    private static final RowMapper<Order> ORDER = (rs, row) -> {
+        long paid = rs.getLong("paid"), refunded = rs.getLong("refunded");
+        return new Order(rs.getObject("id", UUID.class), rs.getLong("amount_paise"),
+                rs.getString("status"), paid, paid == 0 ? 0 : 1, refunded, paid - refunded,
+                rs.getTimestamp("created_at").toInstant());
+    };
+
+    public List<Order> search(String q, String status, int page) {
+        return db.query("""
+                SELECT * FROM order_history h WHERE (?='' OR status=?)
+                AND (?='' OR strpos(id::text, lower(?))>0 OR EXISTS (
+                    SELECT 1 FROM payment_events e WHERE e.order_id=h.id
+                    AND strpos(lower(e.event_id), lower(?))>0))
+                ORDER BY created_at DESC, id LIMIT 10 OFFSET ?
+                """, ORDER, status, status, q, q, q, page * 10L);
+    }
+
+    public Totals totals() {
+        return db.queryForObject("""
+                SELECT count(*), sum(paid-refunded), sum(refunded), count(*) FILTER (WHERE status='FAILED')
+                FROM order_history
+                """, (rs, row) -> new Totals(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4)));
+    }
+
+    public List<Entry> history(UUID id) {
+        get(id);
+        return db.query("""
+                SELECT e.event_id, CASE WHEN e.kind='FAILURE' THEN 'FAILED'
+                    WHEN c.event_id IS NULL THEN 'ALREADY_PAID' ELSE 'APPLIED' END, e.received_at
+                FROM payment_events e LEFT JOIN credits c ON c.event_id=e.event_id WHERE e.order_id=?
+                UNION ALL SELECT NULL, 'REFUNDED', refunded_at FROM refunds WHERE order_id=?
+                ORDER BY 3 DESC
+                """, (rs, row) -> new Entry(rs.getString(1), rs.getString(2),
+                rs.getTimestamp(3).toInstant()), id, id);
+    }
 
     @Transactional
     public Order create(long amount) {
@@ -27,36 +69,46 @@ public class Ledger {
     }
 
     public Order get(UUID id) {
-        return db.query("""
-                SELECT o.amount_paise, count(c.event_id) AS credits,
-                       coalesce(sum(e.amount_paise), 0) AS paid
-                FROM orders o LEFT JOIN credits c ON o.id = c.order_id
-                LEFT JOIN payment_events e ON c.event_id = e.event_id
-                WHERE o.id = ? GROUP BY o.id
-                """, (rs, row) -> new Order(id, rs.getLong("amount_paise"),
-                        rs.getInt("credits") == 0 ? "PENDING" : "PAID",
-                        rs.getLong("paid"), rs.getInt("credits")), id)
+        return db.query("SELECT * FROM order_history WHERE id=?", ORDER, id)
                 .stream().findFirst().orElseThrow(() ->
                         new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown order"));
     }
 
     @Transactional
-    public Receipt credit(String eventId, UUID orderId, long amount) {
-        if (get(orderId).amountPaise() != amount) {
+    public Receipt refund(UUID id) {
+        if (get(id).creditCount() == 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Payment required");
+        }
+        int rows = db.update("INSERT INTO refunds(order_id) VALUES (?) ON CONFLICT DO NOTHING", id);
+        return new Receipt(rows == 1 ? Outcome.REFUNDED : Outcome.DUPLICATE, get(id));
+    }
+
+    @Transactional
+    public Receipt record(String eventId, UUID orderId, long amount, boolean success) {
+        db.queryForList("SELECT id FROM orders WHERE id=? FOR UPDATE", orderId);
+        var order = get(orderId);
+        if (order.amountPaise() != amount) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Amount differs from order");
         }
         // A competing insert waits for the first transaction to commit or roll back.
         int inserted = db.update("""
-                INSERT INTO payment_events (event_id, order_id, amount_paise)
-                VALUES (?, ?, ?) ON CONFLICT (event_id) DO NOTHING
-                """, eventId, orderId, amount);
+                INSERT INTO payment_events (event_id, order_id, amount_paise, kind)
+                VALUES (?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING
+                """, eventId, orderId, amount, success ? "SUCCESS" : "FAILURE");
         if (inserted == 0) {
-            UUID original = db.queryForObject(
-                    "SELECT order_id FROM payment_events WHERE event_id = ?", UUID.class, eventId);
-            if (!orderId.equals(original)) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Event belongs to another order");
+            var matches = db.queryForObject(
+                    "SELECT order_id=? AND kind=? FROM payment_events WHERE event_id=?",
+                    Boolean.class, orderId, success ? "SUCCESS" : "FAILURE", eventId);
+            if (!Boolean.TRUE.equals(matches)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Event ID already used");
             }
             return new Receipt(Outcome.DUPLICATE, get(orderId));
+        }
+        if (!success) {
+            if (order.creditCount() != 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Order already settled");
+            }
+            return new Receipt(Outcome.FAILED, get(orderId));
         }
         int credits = db.update("""
                 INSERT INTO credits (order_id, event_id) VALUES (?, ?)

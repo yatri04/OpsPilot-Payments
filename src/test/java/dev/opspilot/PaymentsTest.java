@@ -11,9 +11,55 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import static org.junit.jupiter.api.Assertions.*;
 import static dev.opspilot.Ledger.Outcome.*;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "spring.security.user.password=test-only-password")
 class PaymentsTest {
-    @Autowired TestRestTemplate http;
+    @Autowired TestRestTemplate anonymous;
+    TestRestTemplate http;
+    static final String FAIL = "/api/events/payment-failed";
+
+    @org.junit.jupiter.api.BeforeEach
+    void login() {
+        http = anonymous.withBasicAuth("operator", "test-only-password");
+        String cookie = http.getForEntity("/api/summary", String.class).getHeaders()
+                .get("Set-Cookie").stream().filter(s -> s.startsWith("XSRF-TOKEN="))
+                .findFirst().orElseThrow().split(";")[0];
+        http.getRestTemplate().getInterceptors().add((request, body, next) -> {
+            request.getHeaders().add("Cookie", cookie);
+            request.getHeaders().add("X-XSRF-TOKEN", cookie.substring("XSRF-TOKEN=".length()));
+            return next.execute(request, body);
+        });
+    }
+
+    @Test void protectsOrdersAndDocumentsApi() {
+        assertEquals(401, anonymous.getForEntity("/api/orders", String.class).getStatusCode().value());
+        assertEquals(403, anonymous.withBasicAuth("operator", "test-only-password")
+                .postForEntity("/api/orders", Map.of("amountPaise", 1), String.class).getStatusCode().value());
+        assertTrue(http.getForObject("/v3/api-docs", String.class).contains("/api/orders/{id}/refund"));
+    }
+
+    @Test void failureCanRecoverAndRefundOnlyOnce() {
+        UUID id = create();
+        var failed = event(id);
+        String refund = "/api/orders/" + id + "/refund";
+        assertEquals(409, http.postForEntity(refund, null, String.class).getStatusCode().value());
+        assertEquals(FAILED, http.postForObject(FAIL, failed, Ledger.Receipt.class).outcome());
+        assertEquals(DUPLICATE, http.postForObject(FAIL, failed, Ledger.Receipt.class).outcome());
+        assertEquals(409, http.postForEntity(EVENTS, failed, String.class).getStatusCode().value());
+        var found = http.getForObject("/api/orders?status=FAILED&q=" + failed.eventId(), Ledger.Order[].class);
+        assertEquals(1, found.length);
+        assertEquals(id, found[0].id());
+        assertEquals(APPLIED, send(event(id)));
+        assertEquals(409, http.postForEntity(FAIL, event(id), String.class).getStatusCode().value());
+        var receipt = http.postForObject(refund, null, Ledger.Receipt.class);
+        assertEquals(REFUNDED, receipt.outcome());
+        assertEquals(0, receipt.order().netPaise());
+        assertEquals(49900, receipt.order().refundedPaise());
+        assertEquals(DUPLICATE, http.postForObject(refund, null, Ledger.Receipt.class).outcome());
+        assertEquals(3, http.getForObject("/api/orders/" + id + "/history", Ledger.Entry[].class).length);
+        assertEquals(ALREADY_PAID, send(event(id)));
+        assertEquals("REFUNDED", http.getForObject("/api/orders/" + id, Ledger.Order.class).status());
+    }
     @Autowired JdbcTemplate db;
     static final String EVENTS = "/api/events/payment-succeeded";
 

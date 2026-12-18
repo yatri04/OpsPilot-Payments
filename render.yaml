@@ -1,0 +1,44 @@
+databases:
+  - name: opspilot-postgres
+    plan: free
+    region: singapore
+    postgresMajorVersion: "16"
+    ipAllowList: []
+
+services:
+  - type: web
+    name: opspilot-payments
+    runtime: docker
+    region: singapore
+    plan: free
+    healthCheckPath: /login
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: APP_PASSWORD
+        generateValue: true
+      - key: SERVER_FORWARD_HEADERS_STRATEGY
+        value: framework
+      - key: SERVER_SERVLET_SESSION_COOKIE_SECURE
+        value: "true"
+      - key: JAVA_TOOL_OPTIONS
+        value: "-XX:MaxRAMPercentage=55 -XX:ActiveProcessorCount=2"
+      - key: DB_HOST
+        fromDatabase:
+          name: opspilot-postgres
+          property: host
+      - key: DB_PORT
+        fromDatabase:
+          name: opspilot-postgres
+          property: port
+      - key: DB_NAME
+        fromDatabase:
+          name: opspilot-postgres
+          property: database
+      - key: DB_USER
+        fromDatabase:
+          name: opspilot-postgres
+          property: user
+      - key: DB_PASSWORD
+        fromDatabase:
+          name: opspilot-postgres
+          property: password
