@@ -44,6 +44,10 @@ Use a full JDK 21 and Maven 3.9. Start only PostgreSQL with `docker compose up -
 
 Invalid input returns 400, unknown orders return 404, and amount mismatches or event IDs reused across orders return 409. Creating an order always creates a new ID. Only payment processing is idempotent.
 
+## Continuous integration
+
+GitHub Actions runs `mvn verify` on pushes and pull requests using Java 21 and a fresh PostgreSQL 16 service. The nine integration tests exercise the HTTP API and database together.
+
 ## Interview walkthrough
 
 Open src/main/resources/schema.sql, then src/main/java/dev/opspilot/Ledger.java and finally src/test/java/dev/opspilot/PaymentsTest.java. Look for retryDoesNotDoubleCount and the two concurrent tests. The latter release two HTTP clients together. A separate read followed by an unconstrained write could let both clients see an unpaid order. The unique constraint lets PostgreSQL decide which write wins.
