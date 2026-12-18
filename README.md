@@ -53,3 +53,18 @@ Alternatively use JDK 21 and Maven 3.9. Set APP_PASSWORD as above, run `docker c
 [Deploy the Blueprint](https://dashboard.render.com/blueprint/new?repo=https://github.com/yatri04/OpsPilot-Payments) from main. Review both free plans before applying. The [Blueprint](render.yaml) creates a Docker service and a separate PostgreSQL database with external database access disabled. Sign in as operator using the generated APP_PASSWORD from the web service's Environment settings. Keep this value private. The local password and database are separate.
 
 [Free Render databases expire after 30 days](https://render.com/docs/free). Use simulated data only. This single-operator demo has no gateway verification, user registration, partial refunds or real payment processing.
+## Operations
+
+Expand **Operations** to see the background worker heartbeat, unresolved checks, seven-day order conversion and net collected for that cohort. Conversion includes refunded orders that had a credit. The operations panel refreshes every 15 seconds while visible. It shows up to 50 checks with reviews first and the newest 50 audit entries. Select an entry to inspect its order.
+
+For a simulated reconciliation, create and pay a ₹499 order. Use **Compare net** to report ₹490. The worker flags the mismatch for review. Report ₹499 to match it. Refund the credit and the saved report will be compared again. The audit log records committed actions and check outcomes from this release onward. The application never changes ledger balances to match manual reports.
+
+### Optional Razorpay test checkout
+
+Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET as private environment variables on the web service, then restart. Use only [Razorpay test keys](https://razorpay.com/docs/payments/dashboard/account-settings/api-keys/). Never commit credentials. Without test credentials the simulator remains available. Live key IDs are disabled.
+
+Open a fresh pending order of at least ₹1 and select **Razorpay test** before adding a simulated report. Checkout uses a server-created order. Once linked, simulator events and local refunds are blocked for that order. The server verifies the [checkout signature](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/) and independently checks [payments for the order](https://razorpay.com/docs/api/orders/fetch-payments/). Only a matching INR capture can create a credit. A lost checkout confirmation, inconsistent capture or provider refund needs review. This integration does not issue gateway refunds, reconcile bank payouts, or accept webhooks.
+
+The worker locks one due PostgreSQL job every four seconds while the server is awake. It retries unavailable or unconfirmed gateway reads after 15, 30, 60 and 120 seconds, then stops. **Recheck** resets the schedule. Matched gateway payments are polled hourly. Sleeping Render instances resume overdue checks on wake. Retries never initiate payments.
+
+The authenticated /api/ops endpoint returns metrics, checks and audit events. See Swagger for order-specific reports, checkout, confirmation and rechecks. Gateway tests use fixtures and do not contact Razorpay.

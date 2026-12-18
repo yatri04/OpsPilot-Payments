@@ -21,6 +21,14 @@
 <div><span>Refunded</span><strong id="returned">—</strong></div>
 <div><span>Failed orders</span><strong id="failed">—</strong></div>
 </section>
+<details class="panel ops" id="ops">
+<summary>Operations <span id="health">Worker &amp; reconciliation</span></summary>
+<div id="insights"></div>
+<div class="tools"><h2>Reconciliation</h2><button id="sync">Refresh checks</button></div>
+<div id="checks"></div>
+<div class="tools"><h2>Audit log</h2><small>LAST 50 ACTIONS</small></div>
+<div id="log"></div>
+</details>
 <div class="panel">
 <div class="tools"><h2>Transactions</h2>
 <input type="search" id="query" maxlength="100" placeholder="Search order or event ID" aria-label="Search order or event ID">
@@ -45,6 +53,8 @@
 <p id="balance"></p>
 <div id="actions"></div>
 <p id="feedback" role="status"></p>
+<section id="compare"></section>
 <h2>Event history</h2><div id="history"></div>
+<details><summary>Order audit log</summary><div id="orderAudit"></div></details>
 </dialog>
 </body></html>

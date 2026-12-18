@@ -25,6 +25,7 @@ async function api(path, body) {
   return response.json();
 }
 async function load() {
+  refreshOps();
   const ticket = ++revision;
   $('alert').textContent = '';
   try {
@@ -83,7 +84,7 @@ $('orderForm').onsubmit = async e => {
 let selection = 0;
 async function openOrder(id, message='') {
   const current = ++selection, path = 'orders/'+id;
-  const [order, history] = await Promise.all([api(path),api(path+'/history')]);
+  const [order, history, ops] = await Promise.all([api(path),api(path+'/history'),api('ops/'+id)]);
   if (current !== selection) return;
   $('uuid').textContent=id;
   $('value').textContent=money(order.amountPaise);
@@ -120,16 +121,120 @@ async function openOrder(id, message='') {
   }
   const event = (eventId='evt_'+crypto.randomUUID()) => ({eventId,orderId:id,amountPaise:order.amountPaise});
   const success='events/payment-succeeded', failure='events/payment-failed';
-  if (!order.creditCount) {
+  showChecks(order,ops);
+  if (!ops.check?.gatewayId && !order.creditCount) {
     action('Send success',success,event(),true);
     action('Simulate failure',failure,event());
-  } else if (order.status==='PAID') {
+  } else if (!ops.check?.gatewayId && order.status==='PAID') {
     action('Refund in full',path+'/refund',null,true);
     action('Try new event ID',success,event());
   }
   const last = history[0];
-  if (last?.eventId && order.status !== 'REFUNDED')
+  if (!ops.check?.gatewayId && last?.eventId && order.status !== 'REFUNDED')
     action('Replay same event',last.kind==='FAILED'?failure:success,event(last.eventId));
   if (!$('details').open) $('details').showModal();
+}
+
+
+function item(tag,text) {
+  const el=document.createElement(tag);
+  el.textContent=text;
+  return el;
+}
+function checkText(c) {
+  return [c.state,c.reason,'Ledger '+money(c.netPaise),
+    'Reported '+(c.reported==null?'—':money(c.reported)),
+    c.nextCheck?'Next '+date(c.nextCheck):''].filter(Boolean).join(' · ');
+}
+const auditText=a=>date(a.at)+' · '+a.actor+' · '+a.action;
+function rows(target,entries,format,empty) {
+  target.replaceChildren();
+  if (!entries.length) target.textContent=empty;
+  for (const entry of entries) {
+    const b=item('button',entry.id.slice(0,8)+' · '+format(entry));
+    b.onclick=()=>openOrder(entry.id).catch(e=>$('alert').textContent=e.message);
+    target.append(b);
+  }
+}
+async function refreshOps() {
+  try {
+    const data=await api('ops'), m=data.metrics;
+    const active=data.heartbeat && Date.now()-Date.parse(data.heartbeat)<30000;
+    $('health').textContent=(active?'Worker active':'Check worker')+' · '+m.review+' to review · '+m.pending+' pending';
+    $('insights').textContent='Last 7 days · '+m.orders+' new orders · '+(m.orders?(100*m.converted/m.orders).toFixed(1)+'% paid':'No conversions')+
+      ' · '+money(m.net)+' net for those orders · '+(data.enabled?'Razorpay test enabled':'Simulator only');
+    rows($('checks'),data.checks,checkText,'No checks yet. Open an order to compare its reported net amount.');
+    rows($('log'),data.audit,auditText,'No activities recorded yet.');
+  } catch(e) { $('health').textContent='Status unavailable'; }
+}
+$('sync').onclick=load;
+$('ops').ontoggle=()=>{if ($('ops').open) refreshOps();};
+setInterval(()=>{if (!document.hidden && $('ops').open) refreshOps();},15000);
+
+function showChecks(order,data) {
+  const box=$('compare'), c=data.check, base='ops/'+order.id;
+  box.replaceChildren(item('b','Reconciliation'),item('div',c?checkText(c):'No comparison yet.'));
+  $('orderAudit').replaceChildren(...data.audit.map(a=>item('article',auditText(a))));
+  function control(label,fn) {
+    const b=item('button',label);
+    b.onclick=async()=>{
+      b.disabled=true;
+      try {await fn();} catch(e) {$('feedback').textContent=e.message;}
+      finally {b.disabled=false;}
+    };
+    box.append(b);
+  }
+  async function enqueue(path,body) {
+    await api(base+path,body);
+    load();
+    await openOrder(order.id,'Queued for verification.');
+  }
+  if (!c?.gatewayId) {
+    control('Compare net',async()=>{
+      const raw=prompt('Simulated gateway net in rupees',String(order.netPaise/100));
+      if (raw===null) return;
+      if (!/^\d{1,8}(\.\d{1,2})?$/.test(raw)) throw Error('Enter a positive amount or zero, up to two decimals.');
+      await enqueue('/report',{netPaise:Math.round(Number(raw)*100)});
+    });
+  }
+  if (c) control('Recheck',()=>enqueue('/recheck',{}));
+  if (data.key && order.status==='PENDING' && order.amountPaise>=100 && (!c || c.gatewayId)) {
+    control('Razorpay test',async()=>{
+      if (!window.Razorpay) await new Promise((resolve,reject)=>{
+        const script=document.createElement('script');
+        script.src='https://checkout.razorpay.com/v1/checkout.js';
+        script.onload=resolve;
+        script.onerror=()=>reject(Error('Cannot load Razorpay Checkout.'));
+        document.head.append(script);
+      });
+      const source=c || (await api(base+'/checkout',{})).check;
+      const back=async message=>{
+        load();
+        await openOrder(order.id,message);
+      };
+      const checkout=new window.Razorpay({
+        key:data.key,order_id:source.gatewayId,amount:order.amountPaise,currency:'INR',name:'OpsPilot test',
+        handler:async result=>{
+          try {
+            await api(base+'/confirm',{paymentId:result.razorpay_payment_id,signature:result.razorpay_signature});
+            await back('Signature verified. Checking capture.');
+          } catch {await back('Verification failed. Review the gateway record.');}
+        },
+        modal:{ondismiss:()=>back('Checkout closed.')}
+      });
+      $('details').close();
+      checkout.open();
+    });
+  }
+  if (c && ['QUEUED','RETRY'].includes(c.state)) {
+    const ticket=selection;
+    setTimeout(async()=>{
+      if (selection!==ticket || !$('details').open) return;
+      try {
+        await openOrder(order.id);
+        load();
+      } catch(e) { $('feedback').textContent=e.message; }
+    },5000);
+  }
 }
 load();

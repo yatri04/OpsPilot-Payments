@@ -65,7 +65,31 @@ public class Ledger {
     public Order create(long amount) {
         UUID id = UUID.randomUUID();
         db.update("INSERT INTO orders (id, amount_paise) VALUES (?, ?)", id, amount);
+        audit(id, "ORDER_CREATED");
         return get(id);
+    }
+
+    void audit(UUID id, String action) {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        db.update("INSERT INTO operations_log(order_id,action,actor) VALUES (?,?,?)",
+                id, action, auth == null ? "worker" : auth.getName());
+    }
+
+    void requireSimulation(UUID id) {
+        db.queryForList("SELECT id FROM orders WHERE id=? FOR UPDATE", id);
+        if (Boolean.TRUE.equals(db.queryForObject(
+                "SELECT EXISTS(SELECT FROM reconciliation WHERE order_id=? AND gateway_id IS NOT NULL)",
+                Boolean.class, id))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Gateway order");
+        }
+    }
+
+    private Receipt receipt(UUID id, Outcome outcome) {
+        audit(id, outcome.name());
+        if (outcome == Outcome.REFUNDED || outcome == Outcome.APPLIED) {
+            db.update("UPDATE reconciliation SET due_at=now(), state='QUEUED' WHERE order_id=? AND gateway_id IS NULL", id);
+        }
+        return new Receipt(outcome, get(id));
     }
 
     public Order get(UUID id) {
@@ -76,16 +100,21 @@ public class Ledger {
 
     @Transactional
     public Receipt refund(UUID id) {
+        requireSimulation(id);
         if (get(id).creditCount() == 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Payment required");
         }
         int rows = db.update("INSERT INTO refunds(order_id) VALUES (?) ON CONFLICT DO NOTHING", id);
-        return new Receipt(rows == 1 ? Outcome.REFUNDED : Outcome.DUPLICATE, get(id));
+        return receipt(id, rows == 1 ? Outcome.REFUNDED : Outcome.DUPLICATE);
     }
 
     @Transactional
     public Receipt record(String eventId, UUID orderId, long amount, boolean success) {
-        db.queryForList("SELECT id FROM orders WHERE id=? FOR UPDATE", orderId);
+        requireSimulation(orderId);
+        return apply(eventId, orderId, amount, success);
+    }
+
+    Receipt apply(String eventId, UUID orderId, long amount, boolean success) {
         var order = get(orderId);
         if (order.amountPaise() != amount) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Amount differs from order");
@@ -102,18 +131,18 @@ public class Ledger {
             if (!Boolean.TRUE.equals(matches)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Event ID already used");
             }
-            return new Receipt(Outcome.DUPLICATE, get(orderId));
+            return receipt(orderId, Outcome.DUPLICATE);
         }
         if (!success) {
             if (order.creditCount() != 0) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Order already settled");
             }
-            return new Receipt(Outcome.FAILED, get(orderId));
+            return receipt(orderId, Outcome.FAILED);
         }
         int credits = db.update("""
                 INSERT INTO credits (order_id, event_id) VALUES (?, ?)
                 ON CONFLICT (order_id) DO NOTHING
                 """, orderId, eventId);
-        return new Receipt(credits == 1 ? Outcome.APPLIED : Outcome.ALREADY_PAID, get(orderId));
+        return receipt(orderId, credits == 1 ? Outcome.APPLIED : Outcome.ALREADY_PAID);
     }
 }

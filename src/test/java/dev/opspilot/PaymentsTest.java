@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static dev.opspilot.Ledger.Outcome.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.security.user.password=test-only-password")
+        properties = {"spring.security.user.password=test-only-password","ops.interval=3600000"})
 class PaymentsTest {
     @Autowired TestRestTemplate anonymous;
     TestRestTemplate http;

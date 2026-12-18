@@ -44,6 +44,16 @@ label,dialog input{display:block;width:100%;margin:12px 0}
 code{overflow-wrap:anywhere;font-size:13px}
 #actions{flex-wrap:wrap}#feedback{color:#086354;font-weight:600}
 article{padding:14px 0;border-top:1px solid #e3e9f0}
+.ops{margin:0 0 20px;overflow:hidden}
+summary{cursor:pointer;padding:16px 22px;font-weight:650}
+summary span{font-size:13px;color:#11695e;margin-left:12px}
+#insights,#compare{background:#eef5f8;padding:16px 22px;line-height:1.9}
+#compare{margin-bottom:18px;border-radius:12px;padding:12px;font-size:14px}
+#compare button{margin:6px 5px 0 0}
+#checks,#log,#orderAudit{max-height:290px;overflow:auto;padding:0 20px 16px}
+#checks button,#log button{display:block;width:100%;border:none;border-top:1px solid #e4ebef;border-radius:0;text-align:left;font-weight:500}
+#orderAudit{font-size:13px;padding:0}
+dialog summary{padding-left:0}
 article code{display:block;margin-top:6px}article time{float:right;font-size:12px}
 [role=alert]{color:#a83338}
 @media(max-width:800px){.metrics{grid-template-columns:1fr 1fr;gap:10px}.metrics div{padding:15px}.tools{flex-wrap:wrap;gap:8px}.tools h2{width:100%}.tools input{flex:1 1 160px}.tools,footer{padding:14px}main,nav{padding-inline:14px}nav span{display:none}nav{font-size:13px;gap:9px}nav b{font-size:18px}h1{font-size:30px}td,th{padding:12px}button,select{padding:8px 10px}}

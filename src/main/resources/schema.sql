@@ -42,3 +42,25 @@ SELECT o.id, o.created_at, o.amount_paise,
     CASE WHEN r.order_id IS NULL THEN 0 ELSE o.amount_paise END AS refunded
 FROM orders o LEFT JOIN credits c ON c.order_id=o.id
 LEFT JOIN refunds r ON r.order_id=o.id;
+
+CREATE TABLE IF NOT EXISTS reconciliation (
+    order_id uuid PRIMARY KEY REFERENCES orders(id),
+    gateway_id text UNIQUE,
+    payment_id text UNIQUE,
+    reported bigint,
+    state text NOT NULL DEFAULT 'QUEUED',
+    reason text NOT NULL DEFAULT '',
+    attempts integer NOT NULL DEFAULT 0,
+    due_at timestamptz DEFAULT now(),
+    checked_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS next_check ON reconciliation(due_at);
+
+CREATE TABLE IF NOT EXISTS operations_log (
+    seq bigserial PRIMARY KEY,
+    order_id uuid NOT NULL REFERENCES orders(id),
+    action text NOT NULL,
+    actor text NOT NULL,
+    occurred_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS order_audit ON operations_log(order_id,seq DESC);
